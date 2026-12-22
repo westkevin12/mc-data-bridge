@@ -551,4 +551,91 @@ class PlayerFlowTest {
         org.junit.jupiter.api.Assertions.assertFalse(listener.isPlayerLocked(uuid));
         verify(mockDatabaseManager, times(1)).acquireLock(eq(uuid), anyString());
     }
+
+    @Test
+    void testStaleRollbackAfterSuccessfulDestinationConnectionDoesNotTouchLock() throws Exception {
+        PlayerListener listener = new PlayerListener(mockDatabaseManager, mockPlugin);
+        lenient().when(mockDatabaseManager.saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), any(UUID.class), anyString(), any()))
+                .thenReturn(true);
+
+        PlayerMock player = server.addPlayer();
+        UUID uuid = player.getUniqueId();
+
+        // 1. Origin server runs SaveAndRelease
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput saveOut = com.google.common.io.ByteStreams.newDataOutput();
+        saveOut.writeUTF("SaveAndRelease");
+        saveOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, saveOut.toByteArray());
+        verify(mockDatabaseManager, timeout(2000)).saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), eq(uuid), anyString(), any());
+
+        // 2. Transfer succeeds: player leaves origin server and is now active on destination server
+        PlayerQuitEvent quitEvent = new PlayerQuitEvent(player, net.kyori.adventure.text.Component.text("Transferred"),
+                org.bukkit.event.player.PlayerQuitEvent.QuitReason.DISCONNECTED);
+        listener.onPlayerQuit(quitEvent);
+        player.disconnect();
+        clearInvocations(mockDatabaseManager);
+
+        // 3. Delayed CancelSwitch / stale rollback arrives on origin server
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput cancelOut = com.google.common.io.ByteStreams.newDataOutput();
+        cancelOut.writeUTF("CancelSwitch");
+        cancelOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, cancelOut.toByteArray());
+        listener.rollbackFailedSwitch(player, 1L, "delayed timeout");
+
+        // Destination server's lock must never be acquired, released, or updated by stale origin rollback
+        verify(mockDatabaseManager, never()).acquireLock(eq(uuid), anyString());
+        verify(mockDatabaseManager, never()).releaseLock(eq(uuid), anyString());
+        verify(mockDatabaseManager, never()).releaseLock(eq(uuid));
+        verify(mockDatabaseManager, never()).updateLock(eq(uuid), anyString());
+        verify(mockDatabaseManager, never()).updateLock(eq(uuid), anyString(), anyLong());
+    }
+
+    @Test
+    void testPlayerDisconnectDuringLockReacquisitionReleasesLock() throws Exception {
+        mockedSchedulerUtils.when(() -> com.digitalserverhost.plugins.utils.SchedulerUtils.runAsync(any(), any())).thenAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(1);
+            java.util.concurrent.CompletableFuture.runAsync(runnable);
+            return null;
+        });
+
+        PlayerListener listener = new PlayerListener(mockDatabaseManager, mockPlugin);
+        lenient().when(mockDatabaseManager.saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), any(UUID.class), anyString(), any()))
+                .thenReturn(true);
+
+        PlayerMock player = server.addPlayer();
+        UUID uuid = player.getUniqueId();
+
+        // 1. SaveAndRelease completes (token = 1)
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput saveOut = com.google.common.io.ByteStreams.newDataOutput();
+        saveOut.writeUTF("SaveAndRelease");
+        saveOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, saveOut.toByteArray());
+        verify(mockDatabaseManager, timeout(2000)).saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), eq(uuid), anyString(), any());
+
+        // 2. Rollback enters acquireLock; player disconnects before acquireLock returns
+        java.util.concurrent.CountDownLatch acquireEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch disconnected = new java.util.concurrent.CountDownLatch(1);
+        when(mockDatabaseManager.acquireLock(eq(uuid), anyString())).thenAnswer(inv -> {
+            acquireEntered.countDown();
+            disconnected.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return true;
+        });
+        when(mockDatabaseManager.acquireLockVersion(eq(uuid), anyString())).thenReturn(8L);
+
+        listener.rollbackFailedSwitch(player, 1L, "proxy cancel");
+        org.junit.jupiter.api.Assertions.assertTrue(acquireEntered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+
+        // Player disconnects mid-reacquisition
+        player.disconnect();
+        disconnected.countDown();
+
+        // Rollback must immediately release the newly acquired lock and NOT restore/heartbeat an offline session
+        verify(mockDatabaseManager, timeout(2000)).releaseLock(eq(uuid), eq("test-server"));
+        server.getScheduler().performTicks(30 * 20L + 50);
+        verify(mockDatabaseManager, never()).updateLock(eq(uuid), anyString());
+        verify(mockDatabaseManager, never()).updateLock(eq(uuid), anyString(), anyLong());
+    }
 }
