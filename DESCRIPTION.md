@@ -1,11 +1,11 @@
 # MC Data Bridge
 
-MC Data Bridge is a high-performance hybrid plugin for **PaperMC** (and forks like **Purpur**), **Folia**, **Spigot**, **Bukkit**, **BungeeCord** (and forks like **Waterfall**), and **Velocity**. It seamlessly synchronizes player data across linked Minecraft servers with enterprise-grade distributed locks, single-transaction atomic persistence, and instant event-driven messaging.
+MC Data Bridge is a high-performance hybrid plugin for **PaperMC** (and forks like **Purpur**), **Folia**, **Spigot**, **Bukkit**, **BungeeCord** (and forks like **Waterfall**), and **Velocity**. It synchronizes player data across linked Minecraft servers with distributed locks, single-transaction atomic persistence, and event-driven messaging.
 
 ## Compatibility
 
-- **Minecraft Version:** `1.21.x` and `26.3.x`
-- **Server Platforms:** PaperMC, Purpur, Spigot, Bukkit, **Folia**
+- **Minecraft Version:** `1.21.x` - `26.4.x`
+- **Server Platforms:** PaperMC, Purpur, Spigot, Bukkit, Folia
 - **Proxy Platforms:** BungeeCord, Waterfall, Velocity
 - **Java Version:** 25+
 
@@ -18,8 +18,9 @@ This plugin is a hybrid single-JAR build that operates across all supported serv
 1. **Deploy Plugin**: Place the single `mc-data-bridge-*.jar` file into the `plugins/` folder of each Minecraft server (Paper/Folia/Spigot) and your proxy (Velocity/Bungee).
 2. **Configure Backend**: Edit `plugins/mc-data-bridge/config.yml` on each backend server:
    - Set a unique `server-id` (e.g. `server-id: "survival-1"`).
-   - Configure **MySQL** or **MariaDB** credentials (**Required** for multi-server networks. Need help setting up a database? See [**DATABASE_SETUP.md**](DATABASE_SETUP.md)).
+   - Configure **MySQL** or **MariaDB** credentials (**Required** for multi-server networks. Need help setting up a database? See [**DATABASE_SETUP.md**](https://github.com/westkevin12/mc-data-bridge/blob/main/DATABASE_SETUP.md)).
    - Set `security.seed` to a secret random string.
+
 3. **Restart Servers**: Restart your proxy and backend servers. Data synchronization runs automatically.
 
 ---
@@ -44,17 +45,18 @@ This plugin is a hybrid single-JAR build that operates across all supported serv
 
 ## Commands & Permissions
 
-| Command | Description | Required Permission |
-| :--- | :--- | :--- |
-| `/databridge inspect <player> [inv\|ender] [--edit]` | Open GUI to view or edit saved player data | `databridge.inspect` (`.edit` for `--edit`) |
-| `/databridge invsee <player> [--edit]` | Directly open player inventory view or edit GUI | `databridge.inspect` (`.edit` for `--edit`) |
-| `/databridge endersee <player> [--edit]` | Directly open player ender chest view or edit GUI | `databridge.inspect` (`.edit` for `--edit`) |
-| `/databridge unlock <player>` | Release a stuck data lock (Works on Spigot, Folia, Bungee, Velocity) | `databridge.admin` |
-| `/databridge forceunlock <player>` | Proxy command: force immediate lock drop signal | `databridge.admin` |
-| `/databridge migrate <source> <target>` | Move player data between UUIDs or names | `databridge.admin` |
-| `/databridge reload` | Reload configuration and reconnect DB pool | `databridge.admin` |
+| Command                                              | Description                                                          | Required Permission                         |
+| :--------------------------------------------------- | :------------------------------------------------------------------- | :------------------------------------------ |
+| `/databridge inspect <player> [inv\|ender] [--edit]` | Open GUI to view or edit saved player data                           | `databridge.inspect` (`.edit` for `--edit`) |
+| `/databridge invsee <player> [--edit]`               | Directly open player inventory view or edit GUI                      | `databridge.inspect` (`.edit` for `--edit`) |
+| `/databridge endersee <player> [--edit]`             | Directly open player ender chest view or edit GUI                    | `databridge.inspect` (`.edit` for `--edit`) |
+| `/databridge unlock <player>`                        | Release a stuck data lock (Works on Spigot, Folia, Bungee, Velocity) | `databridge.admin`                          |
+| `/databridge forceunlock <player>`                   | Proxy command: force immediate lock drop signal                      | `databridge.admin`                          |
+| `/databridge migrate <source> <target>`              | Move player data between UUIDs or names                              | `databridge.admin`                          |
+| `/databridge reload`                                 | Reload configuration and reconnect DB pool                           | `databridge.admin`                          |
 
 **Permission Nodes:**
+
 - `databridge.inspect`: Permission to view player data, inventories, and ender chests in safe read-only mode.
 - `databridge.inspect.edit`: Elevated permission required to interactively edit inventories and ender chests via `--edit` or Right-Click.
 - `databridge.admin`: Full administrative access for all commands and functions.
@@ -64,6 +66,7 @@ This plugin is a hybrid single-JAR build that operates across all supported serv
 ## Documentation References
 
 For full technical diagrams, relational database schemas, and SpigotMC wiki pages:
-- [**DATABASE_SETUP.md**](DATABASE_SETUP.md) — MySQL & MariaDB Installation Guide (Docker, Linux Host, Firewall & Security Best Practices).
-- [**ARCHITECTURE.md**](ARCHITECTURE.md) — Architectural Deep Dive, Complete Sequence Diagrams, and Database Schemas.
-- [**DOCUMENTATION.bbcode**](DOCUMENTATION.bbcode) — BBCode Wiki Documentation.
+
+- [**DATABASE_SETUP.md**](https://github.com/westkevin12/mc-data-bridge/blob/main/DATABASE_SETUP.md) — MySQL & MariaDB Installation Guide (Docker, Linux Host, Firewall & Security Best Practices).
+- [**ARCHITECTURE.md**](https://github.com/westkevin12/mc-data-bridge/blob/main/ARCHITECTURE.md) — Architectural Deep Dive, Complete Sequence Diagrams, and Database Schemas.
+- [**GitHub Repository**](https://github.com/westkevin12/mc-data-bridge) — Source code, releases, issues, and additional documentation.
