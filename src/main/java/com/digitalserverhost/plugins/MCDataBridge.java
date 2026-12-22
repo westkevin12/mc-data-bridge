@@ -816,16 +816,6 @@ public class MCDataBridge extends JavaPlugin {
         return lines;
     }
 
-    private void saveUpdatedConfig(java.io.File configFile, java.util.List<String> lines) {
-        try {
-            java.nio.file.Files.write(configFile.toPath(), lines, java.nio.charset.StandardCharsets.UTF_8);
-            getLogger().info("Successfully updated config.yml with missing settings.");
-            reloadConfig();
-        } catch (java.io.IOException e) {
-            getLogger().severe("Failed to write updated config.yml: " + e.getMessage());
-        }
-    }
-
     public static Gson getGson() {
         return GSON;
     }

@@ -43,7 +43,7 @@ class MapInventoryInlineTest {
         ItemStack rawMap = new ItemStack(Material.FILLED_MAP);
         MapMeta rawMeta = (MapMeta) rawMap.getItemMeta();
         assertNotNull(rawMeta);
-        rawMeta.setDisplayName("Custom Map Title");
+        rawMeta.displayName(net.kyori.adventure.text.Component.text("Custom Map Title"));
         rawMap.setItemMeta(rawMeta);
         items[0] = rawMap;
 
@@ -76,7 +76,7 @@ class MapInventoryInlineTest {
         assertEquals(Material.FILLED_MAP, restoredItem.getType());
         assertTrue(restoredItem.getItemMeta() instanceof MapMeta, "ItemMeta should be MapMeta");
         MapMeta restoredMeta = (MapMeta) restoredItem.getItemMeta();
-        assertEquals("Custom Map Title", restoredMeta.getDisplayName(), "Display name should be preserved");
+        assertEquals(net.kyori.adventure.text.Component.text("Custom Map Title"), restoredMeta.displayName(), "Display name should be preserved");
         assertTrue(restoredMeta.hasMapView(), "Restored map MUST have a valid local MapView assigned");
     }
 
@@ -95,7 +95,7 @@ class MapInventoryInlineTest {
         ItemStack stackedMap = new ItemStack(Material.FILLED_MAP, 5);
         MapMeta ecMeta = (MapMeta) stackedMap.getItemMeta();
         assertNotNull(ecMeta);
-        ecMeta.setLore(java.util.List.of("Rare Artwork"));
+        ecMeta.lore(java.util.List.of(net.kyori.adventure.text.Component.text("Rare Artwork")));
         stackedMap.setItemMeta(ecMeta);
         ecItems[2] = stackedMap;
 
@@ -122,6 +122,6 @@ class MapInventoryInlineTest {
         assertEquals(5, restored.getAmount(), "Stack count of 5 must be preserved");
         MapMeta restoredMeta = (MapMeta) restored.getItemMeta();
         assertNotNull(restoredMeta);
-        assertEquals(java.util.List.of("Rare Artwork"), restoredMeta.getLore(), "Lore must be preserved");
+        assertEquals(java.util.List.of(net.kyori.adventure.text.Component.text("Rare Artwork")), restoredMeta.lore(), "Lore must be preserved");
     }
 }

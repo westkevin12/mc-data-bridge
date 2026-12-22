@@ -36,8 +36,8 @@ class MapEndToEndSyncTest {
         ItemStack sourceMap = new ItemStack(Material.FILLED_MAP);
         MapMeta sourceMeta = (MapMeta) sourceMap.getItemMeta();
         assertNotNull(sourceMeta);
-        sourceMeta.setDisplayName("Treasure Map Artwork");
-        sourceMeta.setLore(java.util.List.of("Custom Lore"));
+        sourceMeta.displayName(net.kyori.adventure.text.Component.text("Treasure Map Artwork"));
+        sourceMeta.lore(java.util.List.of(net.kyori.adventure.text.Component.text("Custom Lore")));
         sourceMap.setItemMeta(sourceMeta);
         playerServerA.getInventory().setItem(0, sourceMap);
 
@@ -95,8 +95,8 @@ class MapEndToEndSyncTest {
 
         MapMeta restoredMeta = (MapMeta) restoredMap.getItemMeta();
         assertNotNull(restoredMeta, "Restored MapMeta must not be null");
-        assertEquals("Treasure Map Artwork", restoredMeta.getDisplayName(), "Map display name must persist");
-        assertEquals(java.util.List.of("Custom Lore"), restoredMeta.getLore(), "Map lore must persist");
+        assertEquals(net.kyori.adventure.text.Component.text("Treasure Map Artwork"), restoredMeta.displayName(), "Map display name must persist");
+        assertEquals(java.util.List.of(net.kyori.adventure.text.Component.text("Custom Lore")), restoredMeta.lore(), "Map lore must persist");
         assertTrue(restoredMeta.hasMapView(), "Restored map item MUST have a valid local MapView assigned on Server B");
     }
 
@@ -106,7 +106,7 @@ class MapEndToEndSyncTest {
         ItemStack sourceMap = new ItemStack(Material.FILLED_MAP);
         MapMeta sourceMeta = (MapMeta) sourceMap.getItemMeta();
         assertNotNull(sourceMeta);
-        sourceMeta.setDisplayName("Locked Art");
+        sourceMeta.displayName(net.kyori.adventure.text.Component.text("Locked Art"));
         sourceMap.setItemMeta(sourceMeta);
         playerServerA.getInventory().setItem(0, sourceMap);
 

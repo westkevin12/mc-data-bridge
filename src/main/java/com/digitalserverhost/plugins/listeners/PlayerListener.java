@@ -515,11 +515,12 @@ public class PlayerListener implements Listener, PluginMessageListener {
     private void dispatchLockReleasedMessage(UUID uuid) {
         if (uuid == null) return;
         try {
-            org.bukkit.entity.Player sender = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
-            if (sender != null) {
+            var onlinePlayers = Bukkit.getOnlinePlayers().iterator();
+            if (onlinePlayers.hasNext()) {
+                org.bukkit.entity.Player sender = onlinePlayers.next();
                 com.google.common.io.ByteArrayDataOutput out = com.google.common.io.ByteStreams.newDataOutput();
                 out.writeUTF("LockReleased");
-                out.writeUTF(uuid.toString());
+                out.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
                 sender.sendPluginMessage(plugin, "mc-data-bridge:main", out.toByteArray());
             }
         } catch (Exception e) {
@@ -709,12 +710,7 @@ public class PlayerListener implements Listener, PluginMessageListener {
                 org.bukkit.inventory.meta.MapMeta cleanMeta = (org.bukkit.inventory.meta.MapMeta) cleanItem
                         .getItemMeta();
                 if (cleanMeta != null) {
-                    if (meta.hasDisplayName())
-                        cleanMeta.setDisplayName(meta.getDisplayName());
-                    if (meta.hasLore())
-                        cleanMeta.setLore(meta.getLore());
-                    if (meta.hasCustomModelData())
-                        cleanMeta.setCustomModelData(meta.getCustomModelData());
+                    copyMapDisplayMeta(meta, cleanMeta);
                     cleanItem.setItemMeta(cleanMeta);
 
                     if (canvasPixels != null && canvasPixels.length > 0) {
@@ -886,9 +882,10 @@ public class PlayerListener implements Listener, PluginMessageListener {
         if (!plugin.isSyncEnabledNewFeature("flight-gamemode"))
             return;
 
-        if (data.getGameMode() != null) {
+        String gameMode = data.getGameMode();
+        if (gameMode != null) {
             try {
-                player.setGameMode(org.bukkit.GameMode.valueOf(data.getGameMode()));
+                player.setGameMode(org.bukkit.GameMode.valueOf(gameMode));
             } catch (Exception _) {
                 // Ignore invalid gamemode
             }
@@ -966,6 +963,7 @@ public class PlayerListener implements Listener, PluginMessageListener {
                     // Set contextual = false so rendering applies globally regardless of held item state
                     view.addRenderer(new org.bukkit.map.MapRenderer(false) {
                         @Override
+                        @SuppressWarnings("deprecation") // Raw palette byte write; setPixelColor requires deprecated MapPalette.getColor
                         public void render(@NotNull org.bukkit.map.MapView mapView,
                                 @NotNull org.bukkit.map.MapCanvas mapCanvas, @NotNull Player p) {
                             for (int x = 0; x < 128; x++) {
@@ -1110,10 +1108,48 @@ public class PlayerListener implements Listener, PluginMessageListener {
         }
     }
 
+    private void copyMapDisplayMeta(org.bukkit.inventory.meta.MapMeta source, org.bukkit.inventory.meta.MapMeta target) {
+        try {
+            if (source.hasDisplayName()) {
+                target.displayName(source.displayName());
+            }
+            if (source.hasLore()) {
+                target.lore(source.lore());
+            }
+        } catch (LinkageError _) {
+            copyLegacyDisplayMeta(source, target);
+        }
+
+        try {
+            if (source.hasCustomModelDataComponent()) {
+                target.setCustomModelDataComponent(source.getCustomModelDataComponent());
+            }
+        } catch (LinkageError _) {
+            copyLegacyCustomModelData(source, target);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void copyLegacyDisplayMeta(org.bukkit.inventory.meta.MapMeta source, org.bukkit.inventory.meta.MapMeta target) {
+        if (source.hasDisplayName()) {
+            target.setDisplayName(source.getDisplayName());
+        }
+        if (source.hasLore()) {
+            target.setLore(source.getLore());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void copyLegacyCustomModelData(org.bukkit.inventory.meta.MapMeta source, org.bukkit.inventory.meta.MapMeta target) {
+        if (source.hasCustomModelData()) {
+            target.setCustomModelData(source.getCustomModelData());
+        }
+    }
+
     private void writeSingleMapDatFile(org.bukkit.map.MapView view, java.io.File mapFile, byte[] canvasPixels) {
         try {
-            de.tr7zw.changeme.nbtapi.NBTFile nbtFile = new de.tr7zw.changeme.nbtapi.NBTFile(mapFile);
-            de.tr7zw.changeme.nbtapi.NBTCompound nbtData = nbtFile.getOrCreateCompound("data");
+            de.tr7zw.changeme.nbtapi.iface.NBTFileHandle nbtFile = de.tr7zw.changeme.nbtapi.NBT.getFileHandle(mapFile);
+            de.tr7zw.changeme.nbtapi.iface.ReadWriteNBT nbtData = nbtFile.getOrCreateCompound("data");
             nbtData.setByte("scale", view.getScale().getValue());
             nbtData.setByte("dimension", (byte) 0);
             nbtData.setByte("trackingPosition", (byte) 0);
