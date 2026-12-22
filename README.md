@@ -1,6 +1,6 @@
 # MC Data Bridge
 
-![Minecraft Version](https://img.shields.io/badge/Minecraft-1.21.x%20%7C%2026.3.x-blue?style=for-the-badge&logo=minecraft)<br>
+![Minecraft Version](https://img.shields.io/badge/Minecraft-1.21.x%20%7C%2026.4.x-blue?style=for-the-badge&logo=minecraft)<br>
 [![Modrinth Downloads](https://img.shields.io/modrinth/dt/mc-data-bridge?style=for-the-badge&logo=modrinth&label=Modrinth)](https://modrinth.com/plugin/mc-data-bridge)[![Spigot Downloads](https://img.shields.io/spiget/downloads/128642?style=for-the-badge&logo=spigotmc&label=Spigot&color=orange)](https://www.spigotmc.org/resources/128642)[![GitHub Downloads](https://img.shields.io/github/downloads/westkevin12/mc-data-bridge/total?style=for-the-badge&logo=github&label=GitHub&color=black)](https://github.com/westkevin12/mc-data-bridge/releases)<br>
 ![Proxy](https://img.shields.io/badge/Proxy-Velocity%20%7C%20Bungee%20%7C%20Waterfall-blue?style=for-the-badge)
 ![Backend](https://img.shields.io/badge/Backend-Paper%20%7C%20Folia%20%7C%20Purpur%20%7C%20Spigot%20%7C%20Bukkit-brightgreen?style=for-the-badge)<br>
@@ -209,21 +209,21 @@ sync-blacklist:
 
 ## Commands & Permissions
 
-| Command | Description | Required Permission |
-| :--- | :--- | :--- |
-| `/databridge inspect <player> [inv\|ender] [--edit]` | Open GUI to view or edit saved player data | `databridge.inspect` (`.edit` for `--edit`) |
-| `/databridge invsee <player> [--edit]` | Directly open player inventory view or edit GUI | `databridge.inspect` (`.edit` for `--edit`) |
-| `/databridge endersee <player> [--edit]` | Directly open player ender chest view or edit GUI | `databridge.inspect` (`.edit` for `--edit`) |
-| `/databridge unlock <player>` | Release a stuck data lock (Works on Spigot, Folia, Bungee, Velocity) | `databridge.admin` |
-| `/databridge forceunlock <player>` | Proxy command: force immediate lock drop signal | `databridge.admin` |
-| `/databridge migrate <source> <target>` | Move player data between UUIDs or names | `databridge.admin` |
-| `/databridge reload` | Reload configuration and reconnect DB pool | `databridge.admin` |
+| Command                                              | Description                                                          | Required Permission                         |
+| :--------------------------------------------------- | :------------------------------------------------------------------- | :------------------------------------------ |
+| `/databridge inspect <player> [inv\|ender] [--edit]` | Open GUI to view or edit saved player data                           | `databridge.inspect` (`.edit` for `--edit`) |
+| `/databridge invsee <player> [--edit]`               | Directly open player inventory view or edit GUI                      | `databridge.inspect` (`.edit` for `--edit`) |
+| `/databridge endersee <player> [--edit]`             | Directly open player ender chest view or edit GUI                    | `databridge.inspect` (`.edit` for `--edit`) |
+| `/databridge unlock <player>`                        | Release a stuck data lock (Works on Spigot, Folia, Bungee, Velocity) | `databridge.admin`                          |
+| `/databridge forceunlock <player>`                   | Proxy command: force immediate lock drop signal                      | `databridge.admin`                          |
+| `/databridge migrate <source> <target>`              | Move player data between UUIDs or names                              | `databridge.admin`                          |
+| `/databridge reload`                                 | Reload configuration and reconnect DB pool                           | `databridge.admin`                          |
 
 ---
 
 ## Documentation References
 
 For full technical diagrams, relational database schemas, and SpigotMC wiki pages:
+
 - [**DATABASE_SETUP.md**](DATABASE_SETUP.md) — MySQL & MariaDB Installation Guide (Docker, Linux Host, Firewall & Security Best Practices).
 - [**ARCHITECTURE.md**](ARCHITECTURE.md) — Architectural Deep Dive, Complete Sequence Diagrams, and Database Schemas.
-- [**DOCUMENTATION.bbcode**](DOCUMENTATION.bbcode) — BBCode Wiki Documentation.

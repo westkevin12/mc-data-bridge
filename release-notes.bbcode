@@ -1,16 +1,28 @@
-[SIZE=6][B]MC Data Bridge - Release Notes (v2.2.3)[/B][/SIZE]
+[SIZE=6][B]MC Data Bridge - Release Notes (v2.2.4)[/B][/SIZE]
 
 [SIZE=5][B]Overview[/B][/SIZE]
-[SIZE=4]Version 2.2.3 adds Minecraft 26.3 compatibility, updating core dependencies and Paper API target versions for seamless cross-server item stack synchronization on Minecraft 26.3+ servers.[/SIZE]
+[SIZE=4]Version 2.2.4 adds Minecraft 26.4 ("Deep Freeze") compatibility, modernizes map metadata preservation for Paper and 1.21.5+ data components, and upgrades core dependencies for seamless cross-server player data and item synchronization on Minecraft 1.21.x – 26.4.x servers.[/SIZE]
 
 [CENTER]----------------------------------------------------------------[/CENTER]
 
 [SIZE=5][B]Key Changes[/B][/SIZE]
 
-[SIZE=4][B]📦 Minecraft 26.3 Compatibility[/B][/SIZE]
+[SIZE=4][B]📦 Minecraft 26.4 Compatibility[/B][/SIZE]
 [LIST]
-[*][B]Dependency Upgrades:[/B] Upgraded [I]de.tr7zw:item-nbt-api[/I] to [I]2.16.1[/I] (including PR #360 item stack mirror resolution), [I]io.papermc.paper:paper-api[/I] to [I]26.3-pre-2.build.0-alpha[/I], and [I]net.kyori[/I] Adventure libraries to [I]5.2.0[/I].
-[*][B]Full 26.3 Item & Component Support:[/B] Tested and verified full cross-server item synchronization for Minecraft 26.3 (including new Poplar wood items, cushions, beds, and wool/concrete stairs and slabs).
+[*][B]Dependency Upgrades:[/B] Upgraded [I]io.papermc.paper:paper-api[/I] to [I]26.4.1.build.81-alpha[/I], [I]de.tr7zw:item-nbt-api[/I] to [I]2.16.2[/I], [I]com.mysql:mysql-connector-j[/I] to [I]26.10.0[/I], [I]com.google.code.gson:gson[/I] to [I]2.15.0[/I], [I]org.ow2.asm[/I] to [I]9.11.1[/I], and test dependencies ([I]mockmc-v26.4:0.1.5[/I], [I]mockito:5.25.0[/I]).
+[*][B]Full 26.4 Data & Component Support:[/B] Verified compatibility with Minecraft 26.4 ("Deep Freeze") items, data components, and status effects (including round-trip serialization for the new [I]minecraft:freezing[/I] effect).
+[/LIST]
+
+[SIZE=4][B]🐛 Bug Fixes[/B][/SIZE]
+[LIST]
+[*][B]Failed Server Switch Unfreeze & Lock Rollback (Velocity + Backend):[/B] Fixed an issue where a failed server transfer (e.g., target server outdated, full, whitelisted, or unreachable) left the player's hotbar and inventory frozen on the origin server without a DB lock. Velocity now listens to [I]KickedFromServerEvent[/I] (and skips cancelled/same-server [I]ServerPreConnectEvent[/I]s) to send a [I]CancelSwitch[/I] rollback signal back to the origin server, which waits for any in-flight save, re-acquires the DB lock and heartbeat, and immediately unfreezes the player (with a 10-second safety timeout fallback and safe kick if lock re-acquisition fails).
+[/LIST]
+
+[SIZE=4][B]✨ Modern API Improvements & Code Quality[/B][/SIZE]
+[LIST]
+[*][B]Adventure & 1.21.5+ Map Metadata Preservation:[/B] Updated cross-server map synchronization to copy display names and lore via Paper's Adventure [I]Component[/I] API (preserving RGB, gradients, and rich formatting) and [I]CustomModelDataComponent[/I] ([I]1.21.5+[/I]), with automatic [I]LinkageError[/I]-safe fallbacks for Spigot/Bukkit and [I]1.21.0–1.21.3[/I].
+[*][B]Modern NBT-API File Handling:[/B] Migrated map [I].dat[/I] persistence from deprecated [I]NBTFile[/I] to [I]NBT.getFileHandle()[/I].
+[*][B]Cleanup & Test Modernization:[/B] Tightened null-safety in lock-release messaging and gamemode restoration, removed dead config helper code, and updated test suites away from deprecated/for-removal Paper APIs.
 [/LIST]
 
 [CENTER]----------------------------------------------------------------[/CENTER]

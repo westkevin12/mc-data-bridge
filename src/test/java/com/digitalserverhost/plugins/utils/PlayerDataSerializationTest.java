@@ -88,6 +88,26 @@ class PlayerDataSerializationTest {
     }
 
     @Test
+    void testMinecraft26_4FreezingPotionEffectRoundTrip() {
+        PotionEffect freezingEffect = new PotionEffect(PotionEffectType.FREEZING, 300, 0, false, true, true);
+
+        SerializablePotionEffect serializableEffect = new SerializablePotionEffect(freezingEffect);
+        String json = GSON.toJson(serializableEffect);
+        SerializablePotionEffect deserialized = java.util.Objects.requireNonNull(
+                GSON.fromJson(json, SerializablePotionEffect.class));
+
+        PotionEffect resultEffect = deserialized.toPotionEffect();
+
+        assertNotNull(resultEffect);
+        assertEquals(PotionEffectType.FREEZING, resultEffect.getType());
+        assertEquals(300, resultEffect.getDuration());
+        assertEquals(0, resultEffect.getAmplifier());
+        assertFalse(resultEffect.isAmbient());
+        assertTrue(resultEffect.hasParticles());
+        assertTrue(resultEffect.hasIcon());
+    }
+
+    @Test
     void testInventoryArrayStructureIntegrity() {
         // Create valid serialized JSON using the helper class
         SerializableItemStack validItem = new SerializableItemStack(new ItemStack(Material.STONE));

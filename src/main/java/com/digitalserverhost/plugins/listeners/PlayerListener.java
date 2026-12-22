@@ -29,12 +29,16 @@ public class PlayerListener implements Listener, PluginMessageListener {
 
     private static final String WARNING_BORDER = "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!";
     private static final String PLAYER_PREFIX = "Player ";
+    static final long DEFAULT_SAVE_COMPLETION_WAIT_MS = 5000L;
 
     private final DatabaseManager databaseManager;
     private final MCDataBridge plugin;
+    private volatile long saveCompletionWaitMs = DEFAULT_SAVE_COMPLETION_WAIT_MS;
     private final Map<UUID, PlayerData> loadingCache = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> savingPlayers = new ConcurrentHashMap<>();
-    private final Map<UUID, Boolean> switchingPlayers = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> switchingPlayers = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong switchSequence = new java.util.concurrent.atomic.AtomicLong();
+    private final Map<UUID, Boolean> rollingBackPlayers = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> editedPlayers = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> applyingDataPlayers = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lockVersions = new ConcurrentHashMap<>();
@@ -57,6 +61,7 @@ public class PlayerListener implements Listener, PluginMessageListener {
 
         switch (subchannel) {
             case "SaveAndRelease" -> handleSaveAndReleaseMessage(in);
+            case "CancelSwitch" -> handleCancelSwitchMessage(in);
             case "ForceUnlock" -> handleForceUnlockMessage(in);
             case "LiveInventorySync" -> handleLiveInventorySyncMessage(in);
             case "LockReleased" -> handleLockReleasedMessage(in);
@@ -76,10 +81,144 @@ public class PlayerListener implements Listener, PluginMessageListener {
                         playerToSave.getName());
             }
 
-            switchingPlayers.put(uuid, true);
+            final long switchToken = switchSequence.incrementAndGet();
+            switchingPlayers.put(uuid, switchToken);
             safelyCloseInventory(playerToSave);
             savePlayerDataAndReleaseLock(playerToSave);
+
+            // Safety fallback: if the target server is unreachable and no CancelSwitch arrives,
+            // recover automatically after 10 seconds if the player is still stuck in this same switch.
+            try {
+                com.digitalserverhost.plugins.utils.SchedulerUtils.runOnEntityLater(plugin, playerToSave, () -> {
+                    if (playerToSave.isOnline() && Long.valueOf(switchToken).equals(switchingPlayers.get(uuid))) {
+                        rollbackFailedSwitch(playerToSave, switchToken, "switch timeout");
+                    }
+                }, 200L);
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING,
+                        "Failed to schedule switch rollback fallback timer for {0}: {1}",
+                        new Object[] { playerToSave.getName(), e.getMessage() });
+            }
         }
+    }
+
+    private void handleCancelSwitchMessage(ByteArrayDataInput in) {
+        String uuidStr = in.readUTF();
+        UUID uuid = UUID.fromString(uuidStr);
+        Player playerToRestore = Bukkit.getPlayer(uuid);
+
+        if (playerToRestore != null && playerToRestore.isOnline()) {
+            Long currentToken = switchingPlayers.get(uuid);
+            if (currentToken == null) {
+                return;
+            }
+            if (plugin.isDebugMode()) {
+                plugin.getLogger().log(Level.INFO, "Received ''CancelSwitch'' request for {0}. Rolling back transfer lock.",
+                        playerToRestore.getName());
+            }
+            rollbackFailedSwitch(playerToRestore, currentToken, "proxy cancel");
+        }
+    }
+
+    void setSaveCompletionWaitMsForTest(long waitMs) {
+        this.saveCompletionWaitMs = waitMs;
+    }
+
+    void rollbackFailedSwitch(Player player, long expectedToken, String reason) {
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+        final UUID uuid = player.getUniqueId();
+        if (!Long.valueOf(expectedToken).equals(switchingPlayers.get(uuid))) {
+            return;
+        }
+        if (rollingBackPlayers.putIfAbsent(uuid, true) != null) {
+            return;
+        }
+
+        final String name = player.getName();
+        final String serverId = plugin.getServerId();
+
+        com.digitalserverhost.plugins.utils.SchedulerUtils.runAsync(plugin, () -> {
+            try {
+                // Invariant: never reacquire ownership while the previous save-and-release is still in flight
+                boolean saveFinished = waitForSaveCompletion(uuid);
+                if (!player.isOnline() || !Long.valueOf(expectedToken).equals(switchingPlayers.get(uuid))) {
+                    return;
+                }
+                if (!saveFinished) {
+                    failClosedRollback(player, uuid, expectedToken, reason,
+                            "in-flight save did not complete within " + saveCompletionWaitMs + "ms");
+                    return;
+                }
+
+                boolean reacquired = waitForLock(uuid, name, serverId);
+                if (!reacquired) {
+                    failClosedRollback(player, uuid, expectedToken, reason,
+                            "lock could not be re-acquired on " + serverId);
+                    return;
+                }
+
+                // Atomically verify the switch token is still current before restoring session
+                if (player.isOnline() && switchingPlayers.remove(uuid, expectedToken)) {
+                    long versionVal = lockVersions.getOrDefault(uuid, 0L);
+                    startLockHeartbeat(player, uuid, serverId, versionVal);
+                    plugin.getLogger().log(Level.INFO,
+                            "Server transfer for {0} aborted ({1}). Re-acquired lock and unlocked session on {2}.",
+                            new Object[] { name, reason, serverId });
+                } else {
+                    // Player left or a newer switch started during lock reacquisition — release the stale lock immediately
+                    lockVersions.remove(uuid);
+                    databaseManager.releaseLock(uuid, serverId);
+                }
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+                failClosedRollback(player, uuid, expectedToken, reason, "rollback thread interrupted");
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.SEVERE,
+                        "Failed to roll back aborted server switch for {0}: {1}",
+                        new Object[] { name, e.getMessage() });
+                failClosedRollback(player, uuid, expectedToken, reason, "exception: " + e.getMessage());
+            } finally {
+                rollingBackPlayers.remove(uuid);
+            }
+        });
+    }
+
+    private void failClosedRollback(Player player, UUID uuid, long expectedToken, String reason, String detail) {
+        if (!player.isOnline() || !Long.valueOf(expectedToken).equals(switchingPlayers.get(uuid))) {
+            return;
+        }
+        plugin.getLogger().log(Level.WARNING,
+                "Server transfer for {0} aborted ({1}), failing closed ({2}). Kicking player to prevent desync.",
+                new Object[] { player.getName(), reason, detail });
+        com.digitalserverhost.plugins.utils.SchedulerUtils.runOnEntity(plugin, player, () -> {
+            if (player.isOnline() && Long.valueOf(expectedToken).equals(switchingPlayers.get(uuid))) {
+                com.digitalserverhost.plugins.utils.SchedulerUtils.getBridge().kickPlayer(
+                        player,
+                        "§c[DataBridge] Server transfer failed and your session lock could not be restored. Please reconnect.");
+            }
+        });
+    }
+
+    private boolean waitForSaveCompletion(UUID uuid) throws InterruptedException {
+        if (!savingPlayers.containsKey(uuid)) {
+            return true;
+        }
+        Object monitor = lockMonitors.computeIfAbsent(uuid, k -> new Object());
+        long deadline = System.currentTimeMillis() + saveCompletionWaitMs;
+        while (savingPlayers.containsKey(uuid)) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                return false;
+            }
+            synchronized (monitor) {
+                if (savingPlayers.containsKey(uuid)) {
+                    monitor.wait(Math.min(100L, remaining));
+                }
+            }
+        }
+        return true;
     }
 
     private void handleForceUnlockMessage(ByteArrayDataInput in) {
@@ -382,7 +521,10 @@ public class PlayerListener implements Listener, PluginMessageListener {
 
         Long cachedVersion = lockVersions.get(uuid);
         long versionVal = (cachedVersion != null && cachedVersion > 0) ? cachedVersion : (data != null ? data.getLockVersion() : 0L);
+        startLockHeartbeat(player, uuid, serverId, versionVal);
+    }
 
+    private void startLockHeartbeat(Player player, UUID uuid, String serverId, long versionVal) {
         long heartbeatTicks = plugin.getLockHeartbeatSeconds() * 20L;
         if (versionVal > 0) {
             com.digitalserverhost.plugins.utils.SchedulerUtils.getScheduler().startHeartbeat(
@@ -479,6 +621,12 @@ public class PlayerListener implements Listener, PluginMessageListener {
                 databaseManager.releaseLock(uuid, serverId);
             } finally {
                 savingPlayers.remove(uuid);
+                Object monitor = lockMonitors.get(uuid);
+                if (monitor != null) {
+                    synchronized (monitor) {
+                        monitor.notifyAll();
+                    }
+                }
             }
         });
     }
@@ -515,11 +663,12 @@ public class PlayerListener implements Listener, PluginMessageListener {
     private void dispatchLockReleasedMessage(UUID uuid) {
         if (uuid == null) return;
         try {
-            org.bukkit.entity.Player sender = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
-            if (sender != null) {
+            var onlinePlayers = Bukkit.getOnlinePlayers().iterator();
+            if (onlinePlayers.hasNext()) {
+                org.bukkit.entity.Player sender = onlinePlayers.next();
                 com.google.common.io.ByteArrayDataOutput out = com.google.common.io.ByteStreams.newDataOutput();
                 out.writeUTF("LockReleased");
-                out.writeUTF(uuid.toString());
+                out.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
                 sender.sendPluginMessage(plugin, "mc-data-bridge:main", out.toByteArray());
             }
         } catch (Exception e) {
@@ -709,12 +858,7 @@ public class PlayerListener implements Listener, PluginMessageListener {
                 org.bukkit.inventory.meta.MapMeta cleanMeta = (org.bukkit.inventory.meta.MapMeta) cleanItem
                         .getItemMeta();
                 if (cleanMeta != null) {
-                    if (meta.hasDisplayName())
-                        cleanMeta.setDisplayName(meta.getDisplayName());
-                    if (meta.hasLore())
-                        cleanMeta.setLore(meta.getLore());
-                    if (meta.hasCustomModelData())
-                        cleanMeta.setCustomModelData(meta.getCustomModelData());
+                    copyMapDisplayMeta(meta, cleanMeta);
                     cleanItem.setItemMeta(cleanMeta);
 
                     if (canvasPixels != null && canvasPixels.length > 0) {
@@ -886,9 +1030,10 @@ public class PlayerListener implements Listener, PluginMessageListener {
         if (!plugin.isSyncEnabledNewFeature("flight-gamemode"))
             return;
 
-        if (data.getGameMode() != null) {
+        String gameMode = data.getGameMode();
+        if (gameMode != null) {
             try {
-                player.setGameMode(org.bukkit.GameMode.valueOf(data.getGameMode()));
+                player.setGameMode(org.bukkit.GameMode.valueOf(gameMode));
             } catch (Exception _) {
                 // Ignore invalid gamemode
             }
@@ -966,6 +1111,7 @@ public class PlayerListener implements Listener, PluginMessageListener {
                     // Set contextual = false so rendering applies globally regardless of held item state
                     view.addRenderer(new org.bukkit.map.MapRenderer(false) {
                         @Override
+                        @SuppressWarnings("deprecation") // Raw palette byte write; setPixelColor requires deprecated MapPalette.getColor
                         public void render(@NotNull org.bukkit.map.MapView mapView,
                                 @NotNull org.bukkit.map.MapCanvas mapCanvas, @NotNull Player p) {
                             for (int x = 0; x < 128; x++) {
@@ -1110,10 +1256,48 @@ public class PlayerListener implements Listener, PluginMessageListener {
         }
     }
 
+    private void copyMapDisplayMeta(org.bukkit.inventory.meta.MapMeta source, org.bukkit.inventory.meta.MapMeta target) {
+        try {
+            if (source.hasDisplayName()) {
+                target.displayName(source.displayName());
+            }
+            if (source.hasLore()) {
+                target.lore(source.lore());
+            }
+        } catch (LinkageError _) {
+            copyLegacyDisplayMeta(source, target);
+        }
+
+        try {
+            if (source.hasCustomModelDataComponent()) {
+                target.setCustomModelDataComponent(source.getCustomModelDataComponent());
+            }
+        } catch (LinkageError _) {
+            copyLegacyCustomModelData(source, target);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void copyLegacyDisplayMeta(org.bukkit.inventory.meta.MapMeta source, org.bukkit.inventory.meta.MapMeta target) {
+        if (source.hasDisplayName()) {
+            target.setDisplayName(source.getDisplayName());
+        }
+        if (source.hasLore()) {
+            target.setLore(source.getLore());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void copyLegacyCustomModelData(org.bukkit.inventory.meta.MapMeta source, org.bukkit.inventory.meta.MapMeta target) {
+        if (source.hasCustomModelData()) {
+            target.setCustomModelData(source.getCustomModelData());
+        }
+    }
+
     private void writeSingleMapDatFile(org.bukkit.map.MapView view, java.io.File mapFile, byte[] canvasPixels) {
         try {
-            de.tr7zw.changeme.nbtapi.NBTFile nbtFile = new de.tr7zw.changeme.nbtapi.NBTFile(mapFile);
-            de.tr7zw.changeme.nbtapi.NBTCompound nbtData = nbtFile.getOrCreateCompound("data");
+            de.tr7zw.changeme.nbtapi.iface.NBTFileHandle nbtFile = de.tr7zw.changeme.nbtapi.NBT.getFileHandle(mapFile);
+            de.tr7zw.changeme.nbtapi.iface.ReadWriteNBT nbtData = nbtFile.getOrCreateCompound("data");
             nbtData.setByte("scale", view.getScale().getValue());
             nbtData.setByte("dimension", (byte) 0);
             nbtData.setByte("trackingPosition", (byte) 0);

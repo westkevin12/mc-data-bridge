@@ -32,7 +32,7 @@ class GamemodeInventorySyncTest {
     @Mock
     private FileConfiguration mockConfig;
 
-    private org.mockito.MockedStatic<com.digitalserverhost.plugins.utils.SchedulerUtils> mockedSchedulerUtils;
+    private org.mockito.MockedStatic<com.digitalserverhost.plugins.utils.@org.jetbrains.annotations.NotNull SchedulerUtils> mockedSchedulerUtils;
 
     @BeforeEach
     void setUp() {
@@ -154,7 +154,8 @@ class GamemodeInventorySyncTest {
         player.getInventory().setItem(0, new ItemStack(Material.DIAMOND_SWORD));
 
         PlayerListener listener = new PlayerListener(mockDatabaseManager, mockPlugin);
-        org.bukkit.event.player.PlayerGameModeChangeEvent event = new org.bukkit.event.player.PlayerGameModeChangeEvent(player, GameMode.CREATIVE);
+        org.bukkit.event.player.PlayerGameModeChangeEvent event = new org.bukkit.event.player.PlayerGameModeChangeEvent(
+                player, GameMode.CREATIVE, org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.COMMAND, null);
 
         PlayerData creativeData = new PlayerData();
         creativeData.setGameMode("CREATIVE");
