@@ -318,4 +318,47 @@ class PlayerFlowTest {
         listener.onPlayerInteract(interactEvent);
         org.junit.jupiter.api.Assertions.assertEquals(org.bukkit.event.Event.Result.DENY, interactEvent.useInteractedBlock(), "PlayerInteractEvent block result should be DENY during server transfer");
     }
+
+    @Test
+    void testCancelSwitchReacquiresLockAndUnfreezesPlayer() throws Exception {
+        PlayerListener listener = new PlayerListener(mockDatabaseManager, mockPlugin);
+        lenient().when(mockDatabaseManager.saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), any(UUID.class), anyString(), any()))
+                .thenReturn(true);
+        when(mockDatabaseManager.acquireLock(any(UUID.class), anyString())).thenReturn(true);
+        when(mockDatabaseManager.acquireLockVersion(any(UUID.class), anyString())).thenReturn(5L);
+
+        PlayerMock player = server.addPlayer();
+        UUID uuid = player.getUniqueId();
+
+        // 1. Proxy sends SaveAndRelease -> player is frozen on origin server
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput saveOut = com.google.common.io.ByteStreams.newDataOutput();
+        saveOut.writeUTF("SaveAndRelease");
+        saveOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, saveOut.toByteArray());
+
+        org.junit.jupiter.api.Assertions.assertTrue(listener.isPlayerLocked(uuid), "Player should be locked during switch");
+        verify(mockDatabaseManager, timeout(2000)).saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), eq(uuid), anyString(), any());
+
+        // 2. Target server rejects connection -> Proxy sends CancelSwitch back to origin server
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput cancelOut = com.google.common.io.ByteStreams.newDataOutput();
+        cancelOut.writeUTF("CancelSwitch");
+        cancelOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, cancelOut.toByteArray());
+
+        // 3. Backend re-acquires DB lock and unfreezes player
+        verify(mockDatabaseManager, timeout(2000)).acquireLock(eq(uuid), anyString());
+        long deadline = System.currentTimeMillis() + 2000L;
+        while (listener.isPlayerLocked(uuid) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        org.junit.jupiter.api.Assertions.assertFalse(listener.isPlayerLocked(uuid), "Player should be unfrozen after CancelSwitch rollback");
+
+        // 4. Subsequent PlayerDropItemEvent should no longer be blocked
+        org.bukkit.entity.Item itemMock = mock(org.bukkit.entity.Item.class);
+        org.bukkit.event.player.PlayerDropItemEvent dropEvent = new org.bukkit.event.player.PlayerDropItemEvent(player, itemMock);
+        listener.onPlayerDropItem(dropEvent);
+        org.junit.jupiter.api.Assertions.assertFalse(dropEvent.isCancelled(), "PlayerDropItemEvent should be allowed after rollback");
+    }
 }

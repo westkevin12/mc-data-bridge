@@ -13,6 +13,11 @@
 [*][B]Full 26.4 Data & Component Support:[/B] Verified compatibility with Minecraft 26.4 ("Deep Freeze") items, data components, and status effects (including round-trip serialization for the new [I]minecraft:freezing[/I] effect).
 [/LIST]
 
+[SIZE=4][B]🐛 Bug Fixes[/B][/SIZE]
+[LIST]
+[*][B]Failed Server Switch Unfreeze & Lock Rollback (Velocity + Backend):[/B] Fixed an issue where a failed server transfer (e.g., target server outdated, full, whitelisted, or unreachable) left the player's hotbar and inventory frozen on the origin server without a DB lock. Velocity now listens to [I]KickedFromServerEvent[/I] (and skips cancelled/same-server [I]ServerPreConnectEvent[/I]s) to send a [I]CancelSwitch[/I] rollback signal back to the origin server, which waits for any in-flight save, re-acquires the DB lock and heartbeat, and immediately unfreezes the player (with a 10-second safety timeout fallback and safe kick if lock re-acquisition fails).
+[/LIST]
+
 [SIZE=4][B]✨ Modern API Improvements & Code Quality[/B][/SIZE]
 [LIST]
 [*][B]Adventure & 1.21.5+ Map Metadata Preservation:[/B] Updated cross-server map synchronization to copy display names and lore via Paper's Adventure [I]Component[/I] API (preserving RGB, gradients, and rich formatting) and [I]CustomModelDataComponent[/I] ([I]1.21.5+[/I]), with automatic [I]LinkageError[/I]-safe fallbacks for Spigot/Bukkit and [I]1.21.0–1.21.3[/I].
