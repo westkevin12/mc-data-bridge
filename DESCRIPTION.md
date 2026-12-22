@@ -4,7 +4,7 @@ MC Data Bridge is a high-performance hybrid plugin for **PaperMC** (and forks li
 
 ## Compatibility
 
-- **Minecraft Version:** `1.21.x` - `26.4.x`
+- **Minecraft Version:** `1.21.x` - `26.4.x` (Paper/Purpur/Spigot/Bukkit); `1.21.x` - `26.3.x` (Folia — `26.4` pending upstream Folia release)
 - **Server Platforms:** PaperMC, Purpur, Spigot, Bukkit, Folia
 - **Proxy Platforms:** BungeeCord, Waterfall, Velocity
 - **Java Version:** 25+

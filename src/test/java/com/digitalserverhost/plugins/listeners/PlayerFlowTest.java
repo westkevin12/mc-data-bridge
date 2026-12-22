@@ -361,4 +361,194 @@ class PlayerFlowTest {
         listener.onPlayerDropItem(dropEvent);
         org.junit.jupiter.api.Assertions.assertFalse(dropEvent.isCancelled(), "PlayerDropItemEvent should be allowed after rollback");
     }
+
+    @Test
+    void testStaleSwitchARollbackCannotInterfereWithSwitchB() throws Exception {
+        // Use real background threads so Switch A rollback and Switch B overlap concurrently
+        mockedSchedulerUtils.when(() -> com.digitalserverhost.plugins.utils.SchedulerUtils.runAsync(any(), any())).thenAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(1);
+            java.util.concurrent.CompletableFuture.runAsync(runnable);
+            return null;
+        });
+
+        PlayerListener listener = new PlayerListener(mockDatabaseManager, mockPlugin);
+        lenient().when(mockDatabaseManager.saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), any(UUID.class), anyString(), any()))
+                .thenReturn(true);
+
+        PlayerMock player = server.addPlayer();
+        UUID uuid = player.getUniqueId();
+
+        // Switch A starts (token = 1)
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput saveOut = com.google.common.io.ByteStreams.newDataOutput();
+        saveOut.writeUTF("SaveAndRelease");
+        saveOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        byte[] saveMsg = saveOut.toByteArray();
+
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, saveMsg);
+        verify(mockDatabaseManager, timeout(2000)).saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), eq(uuid), anyString(), any());
+
+        // When Switch A's rollback enters acquireLock, Switch B starts and replaces the switch token
+        java.util.concurrent.CountDownLatch acquireEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch switchBStarted = new java.util.concurrent.CountDownLatch(1);
+        when(mockDatabaseManager.acquireLock(eq(uuid), anyString())).thenAnswer(inv -> {
+            acquireEntered.countDown();
+            switchBStarted.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return true;
+        });
+        when(mockDatabaseManager.acquireLockVersion(eq(uuid), anyString())).thenReturn(6L);
+
+        // Start Switch A rollback (token = 1)
+        listener.rollbackFailedSwitch(player, 1L, "stale switch A");
+        org.junit.jupiter.api.Assertions.assertTrue(acquireEntered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+
+        // Switch B starts while Switch A rollback is in flight (token = 2)
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, saveMsg);
+        switchBStarted.countDown();
+
+        // Switch A must release the stale lock it acquired and MUST NOT unfreeze Switch B
+        verify(mockDatabaseManager, timeout(2000)).releaseLock(eq(uuid), anyString());
+        org.junit.jupiter.api.Assertions.assertTrue(listener.isPlayerLocked(uuid),
+                "Stale Switch A rollback must not remove Switch B's lock marker");
+    }
+
+    @Test
+    void testRollbackFailsClosedWhenSaveTimesOut() throws Exception {
+        // Use real background threads for async work, and dispatch entity tasks back to the server main thread
+        mockedSchedulerUtils.when(() -> com.digitalserverhost.plugins.utils.SchedulerUtils.runAsync(any(), any())).thenAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(1);
+            java.util.concurrent.CompletableFuture.runAsync(runnable);
+            return null;
+        });
+        mockedSchedulerUtils.when(() -> com.digitalserverhost.plugins.utils.SchedulerUtils.runOnEntity(any(), any(), any())).thenAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(2);
+            server.getScheduler().runTask(mockPlugin, runnable);
+            return null;
+        });
+
+        PlayerListener listener = new PlayerListener(mockDatabaseManager, mockPlugin);
+        listener.setSaveCompletionWaitMsForTest(150L);
+
+        java.util.concurrent.CountDownLatch saveStarted = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch blockSave = new java.util.concurrent.CountDownLatch(1);
+        when(mockDatabaseManager.saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), any(UUID.class), anyString(), any()))
+                .thenAnswer(inv -> {
+                    saveStarted.countDown();
+                    blockSave.await(2, java.util.concurrent.TimeUnit.SECONDS);
+                    return true;
+                });
+
+        PlayerMock player = server.addPlayer();
+        UUID uuid = player.getUniqueId();
+
+        try {
+            // Start SaveAndRelease whose async DB save hangs longer than saveCompletionWaitMs
+            @SuppressWarnings("UnstableApiUsage")
+            com.google.common.io.ByteArrayDataOutput saveOut = com.google.common.io.ByteStreams.newDataOutput();
+            saveOut.writeUTF("SaveAndRelease");
+            saveOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+            listener.onPluginMessageReceived("mc-data-bridge:main", player, saveOut.toByteArray());
+            org.junit.jupiter.api.Assertions.assertTrue(saveStarted.await(2, java.util.concurrent.TimeUnit.SECONDS));
+
+            // Send CancelSwitch while save is still in flight
+            @SuppressWarnings("UnstableApiUsage")
+            com.google.common.io.ByteArrayDataOutput cancelOut = com.google.common.io.ByteStreams.newDataOutput();
+            cancelOut.writeUTF("CancelSwitch");
+            cancelOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+            listener.onPluginMessageReceived("mc-data-bridge:main", player, cancelOut.toByteArray());
+
+            // Wait past the 150ms save timeout and tick server scheduler so main-thread kick executes
+            long deadline = System.currentTimeMillis() + 2000L;
+            while (player.isOnline() && System.currentTimeMillis() < deadline) {
+                server.getScheduler().performTicks(1L);
+                Thread.sleep(25L);
+            }
+
+            // Must NEVER attempt to reacquire lock while previous save is still in flight
+            verify(mockDatabaseManager, never()).acquireLock(eq(uuid), anyString());
+            org.junit.jupiter.api.Assertions.assertFalse(player.isOnline(),
+                    "Player must be safely kicked (fail-closed) when save does not complete in time");
+        } finally {
+            blockSave.countDown();
+        }
+    }
+
+    @Test
+    void testRollbackFailsClosedOnDatabaseException() throws Exception {
+        PlayerListener listener = new PlayerListener(mockDatabaseManager, mockPlugin);
+        lenient().when(mockDatabaseManager.saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), any(UUID.class), anyString(), any()))
+                .thenReturn(true);
+        when(mockDatabaseManager.acquireLock(any(UUID.class), anyString()))
+                .thenThrow(new java.sql.SQLException("Simulated DB outage"));
+
+        PlayerMock player = server.addPlayer();
+        UUID uuid = player.getUniqueId();
+
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput saveOut = com.google.common.io.ByteStreams.newDataOutput();
+        saveOut.writeUTF("SaveAndRelease");
+        saveOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, saveOut.toByteArray());
+        verify(mockDatabaseManager, timeout(2000)).saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), eq(uuid), anyString(), any());
+
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput cancelOut = com.google.common.io.ByteStreams.newDataOutput();
+        cancelOut.writeUTF("CancelSwitch");
+        cancelOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, cancelOut.toByteArray());
+
+        long deadline = System.currentTimeMillis() + 2000L;
+        while (player.isOnline() && System.currentTimeMillis() < deadline) {
+            server.getScheduler().performTicks(2L);
+            Thread.sleep(25L);
+        }
+        org.junit.jupiter.api.Assertions.assertFalse(player.isOnline(),
+                "Player must be safely kicked (fail-closed) when DB throws during rollback");
+    }
+
+    @Test
+    void testDuplicateCancelSwitchMessagesExecuteSingleRollback() throws Exception {
+        mockedSchedulerUtils.when(() -> com.digitalserverhost.plugins.utils.SchedulerUtils.runAsync(any(), any())).thenAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(1);
+            java.util.concurrent.CompletableFuture.runAsync(runnable);
+            return null;
+        });
+
+        PlayerListener listener = new PlayerListener(mockDatabaseManager, mockPlugin);
+        lenient().when(mockDatabaseManager.saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), any(UUID.class), anyString(), any()))
+                .thenReturn(true);
+        java.util.concurrent.CountDownLatch slowAcquire = new java.util.concurrent.CountDownLatch(1);
+        when(mockDatabaseManager.acquireLock(any(UUID.class), anyString())).thenAnswer(inv -> {
+            slowAcquire.await(150, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return true;
+        });
+        when(mockDatabaseManager.acquireLockVersion(any(UUID.class), anyString())).thenReturn(7L);
+
+        PlayerMock player = server.addPlayer();
+        UUID uuid = player.getUniqueId();
+
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput saveOut = com.google.common.io.ByteStreams.newDataOutput();
+        saveOut.writeUTF("SaveAndRelease");
+        saveOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, saveOut.toByteArray());
+        verify(mockDatabaseManager, timeout(2000)).saveAndReleaseLockComponents(eq(mockPlugin), any(PlayerData.class), anyString(), eq(uuid), anyString(), any());
+
+        @SuppressWarnings("UnstableApiUsage")
+        com.google.common.io.ByteArrayDataOutput cancelOut = com.google.common.io.ByteStreams.newDataOutput();
+        cancelOut.writeUTF("CancelSwitch");
+        cancelOut.writeUTF(java.util.Objects.requireNonNull(uuid.toString()));
+        byte[] cancelMsg = cancelOut.toByteArray();
+
+        // Send duplicate CancelSwitch messages back-to-back
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, cancelMsg);
+        listener.onPluginMessageReceived("mc-data-bridge:main", player, cancelMsg);
+
+        long deadline = System.currentTimeMillis() + 2000L;
+        while (listener.isPlayerLocked(uuid) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20L);
+        }
+        org.junit.jupiter.api.Assertions.assertFalse(listener.isPlayerLocked(uuid));
+        verify(mockDatabaseManager, times(1)).acquireLock(eq(uuid), anyString());
+    }
 }

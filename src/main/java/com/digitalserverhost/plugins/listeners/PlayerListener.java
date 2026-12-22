@@ -29,9 +29,11 @@ public class PlayerListener implements Listener, PluginMessageListener {
 
     private static final String WARNING_BORDER = "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!";
     private static final String PLAYER_PREFIX = "Player ";
+    static final long DEFAULT_SAVE_COMPLETION_WAIT_MS = 5000L;
 
     private final DatabaseManager databaseManager;
     private final MCDataBridge plugin;
+    private volatile long saveCompletionWaitMs = DEFAULT_SAVE_COMPLETION_WAIT_MS;
     private final Map<UUID, PlayerData> loadingCache = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> savingPlayers = new ConcurrentHashMap<>();
     private final Map<UUID, Long> switchingPlayers = new ConcurrentHashMap<>();
@@ -89,11 +91,13 @@ public class PlayerListener implements Listener, PluginMessageListener {
             try {
                 com.digitalserverhost.plugins.utils.SchedulerUtils.runOnEntityLater(plugin, playerToSave, () -> {
                     if (playerToSave.isOnline() && Long.valueOf(switchToken).equals(switchingPlayers.get(uuid))) {
-                        rollbackFailedSwitch(playerToSave, "switch timeout");
+                        rollbackFailedSwitch(playerToSave, switchToken, "switch timeout");
                     }
                 }, 200L);
-            } catch (Exception _) {
-                // Mock/test environments without delayed entity scheduling support
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING,
+                        "Failed to schedule switch rollback fallback timer for {0}: {1}",
+                        new Object[] { playerToSave.getName(), e.getMessage() });
             }
         }
     }
@@ -104,20 +108,28 @@ public class PlayerListener implements Listener, PluginMessageListener {
         Player playerToRestore = Bukkit.getPlayer(uuid);
 
         if (playerToRestore != null && playerToRestore.isOnline()) {
+            Long currentToken = switchingPlayers.get(uuid);
+            if (currentToken == null) {
+                return;
+            }
             if (plugin.isDebugMode()) {
                 plugin.getLogger().log(Level.INFO, "Received ''CancelSwitch'' request for {0}. Rolling back transfer lock.",
                         playerToRestore.getName());
             }
-            rollbackFailedSwitch(playerToRestore, "proxy cancel");
+            rollbackFailedSwitch(playerToRestore, currentToken, "proxy cancel");
         }
     }
 
-    private void rollbackFailedSwitch(Player player, String reason) {
+    void setSaveCompletionWaitMsForTest(long waitMs) {
+        this.saveCompletionWaitMs = waitMs;
+    }
+
+    void rollbackFailedSwitch(Player player, long expectedToken, String reason) {
         if (player == null || !player.isOnline()) {
             return;
         }
         final UUID uuid = player.getUniqueId();
-        if (!switchingPlayers.containsKey(uuid)) {
+        if (!Long.valueOf(expectedToken).equals(switchingPlayers.get(uuid))) {
             return;
         }
         if (rollingBackPlayers.putIfAbsent(uuid, true) != null) {
@@ -129,58 +141,84 @@ public class PlayerListener implements Listener, PluginMessageListener {
 
         com.digitalserverhost.plugins.utils.SchedulerUtils.runAsync(plugin, () -> {
             try {
-                // Wait for any in-flight SaveAndRelease to finish releasing the old lock first
-                waitForSaveCompletion(uuid);
-
-                if (!player.isOnline() || !switchingPlayers.containsKey(uuid)) {
+                // Invariant: never reacquire ownership while the previous save-and-release is still in flight
+                boolean saveFinished = waitForSaveCompletion(uuid);
+                if (!player.isOnline() || !Long.valueOf(expectedToken).equals(switchingPlayers.get(uuid))) {
+                    return;
+                }
+                if (!saveFinished) {
+                    failClosedRollback(player, uuid, expectedToken, reason,
+                            "in-flight save did not complete within " + saveCompletionWaitMs + "ms");
                     return;
                 }
 
                 boolean reacquired = waitForLock(uuid, name, serverId);
-                if (reacquired && player.isOnline() && switchingPlayers.containsKey(uuid)) {
+                if (!reacquired) {
+                    failClosedRollback(player, uuid, expectedToken, reason,
+                            "lock could not be re-acquired on " + serverId);
+                    return;
+                }
+
+                // Atomically verify the switch token is still current before restoring session
+                if (player.isOnline() && switchingPlayers.remove(uuid, expectedToken)) {
                     long versionVal = lockVersions.getOrDefault(uuid, 0L);
                     startLockHeartbeat(player, uuid, serverId, versionVal);
-                    switchingPlayers.remove(uuid);
                     plugin.getLogger().log(Level.INFO,
                             "Server transfer for {0} aborted ({1}). Re-acquired lock and unlocked session on {2}.",
                             new Object[] { name, reason, serverId });
-                } else if (player.isOnline() && switchingPlayers.containsKey(uuid)) {
-                    plugin.getLogger().log(Level.WARNING,
-                            "Server transfer for {0} aborted ({1}), but lock could not be re-acquired on {2}. Kicking player to prevent desync.",
-                            new Object[] { name, reason, serverId });
-                    com.digitalserverhost.plugins.utils.SchedulerUtils.runOnEntity(plugin, player, () -> {
-                        if (player.isOnline()) {
-                            com.digitalserverhost.plugins.utils.SchedulerUtils.getBridge().kickPlayer(
-                                    player,
-                                    "§c[DataBridge] Server transfer failed and your session lock could not be restored. Please reconnect.");
-                        }
-                    });
+                } else {
+                    // Player left or a newer switch started during lock reacquisition — release the stale lock immediately
+                    lockVersions.remove(uuid);
+                    databaseManager.releaseLock(uuid, serverId);
                 }
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
+                failClosedRollback(player, uuid, expectedToken, reason, "rollback thread interrupted");
             } catch (Exception e) {
                 plugin.getLogger().log(Level.SEVERE,
                         "Failed to roll back aborted server switch for {0}: {1}",
                         new Object[] { name, e.getMessage() });
+                failClosedRollback(player, uuid, expectedToken, reason, "exception: " + e.getMessage());
             } finally {
                 rollingBackPlayers.remove(uuid);
             }
         });
     }
 
-    private void waitForSaveCompletion(UUID uuid) throws InterruptedException {
-        if (!savingPlayers.containsKey(uuid)) {
+    private void failClosedRollback(Player player, UUID uuid, long expectedToken, String reason, String detail) {
+        if (!player.isOnline() || !Long.valueOf(expectedToken).equals(switchingPlayers.get(uuid))) {
             return;
         }
+        plugin.getLogger().log(Level.WARNING,
+                "Server transfer for {0} aborted ({1}), failing closed ({2}). Kicking player to prevent desync.",
+                new Object[] { player.getName(), reason, detail });
+        com.digitalserverhost.plugins.utils.SchedulerUtils.runOnEntity(plugin, player, () -> {
+            if (player.isOnline() && Long.valueOf(expectedToken).equals(switchingPlayers.get(uuid))) {
+                com.digitalserverhost.plugins.utils.SchedulerUtils.getBridge().kickPlayer(
+                        player,
+                        "§c[DataBridge] Server transfer failed and your session lock could not be restored. Please reconnect.");
+            }
+        });
+    }
+
+    private boolean waitForSaveCompletion(UUID uuid) throws InterruptedException {
+        if (!savingPlayers.containsKey(uuid)) {
+            return true;
+        }
         Object monitor = lockMonitors.computeIfAbsent(uuid, k -> new Object());
-        long deadline = System.currentTimeMillis() + 5000L;
-        while (savingPlayers.containsKey(uuid) && System.currentTimeMillis() < deadline) {
+        long deadline = System.currentTimeMillis() + saveCompletionWaitMs;
+        while (savingPlayers.containsKey(uuid)) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                return false;
+            }
             synchronized (monitor) {
                 if (savingPlayers.containsKey(uuid)) {
-                    monitor.wait(100L);
+                    monitor.wait(Math.min(100L, remaining));
                 }
             }
         }
+        return true;
     }
 
     private void handleForceUnlockMessage(ByteArrayDataInput in) {
